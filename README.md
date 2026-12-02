@@ -65,7 +65,7 @@ The `--dry-run` option prevent the display process on the e-ink display and gene
 
 ### Daily poems
 
-`tools/batch.py` pre-generates the poems for a whole day with a local model via [Ollama](https://ollama.com), for example once at night on a stronger machine than the Pi. Each request gets the daytime, the season, the hourly weather forecast for Dresden from [Open-Meteo](https://open-meteo.com) and a random motif as background. Several candidates per time are checked for two lines, the time in digits, a rhyme and a maximum length, so the font on the display does not shrink too much. The best ones are written to `var/daily/YYYY-MM-DD/HH/HHMM.json`.
+`tools/batch.py` pre-generates the poems for a whole day with a local model via [Ollama](https://ollama.com), for example once at night on a stronger machine than the Pi. Each request gets the daytime, the season, the hourly weather forecast for Dresden from [Open-Meteo](https://open-meteo.com) and a random motif as background. On holidays in Saxony and in festive seasons (Advent, the weeks before Easter, between the years) about half of the requests also name the occasion and take their motif from a list of images for it, such as Plätzchen or Striezelmarkt. Several candidates per time are checked for two lines, the time in digits, a rhyme and a maximum length, so the font on the display does not shrink too much. The best ones are written to `var/daily/YYYY-MM-DD/HH/HHMM.json`.
 
 ```bash
 python3 tools/batch.py --host http://localhost:11434 --model gemma3:12b --out var/daily

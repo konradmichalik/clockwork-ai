@@ -12,7 +12,7 @@ import re
 import sys
 import time
 import urllib.request
-from datetime import date
+from datetime import date, timedelta
 from collections import Counter
 from pathlib import Path
 
@@ -24,7 +24,9 @@ SYSTEM_PROMPT = (
     "ohne dasselbe Reimwort zu verwenden und ohne Wörter mit Apostroph zu kürzen. Das Gedicht "
     "passt zur genannten Tageszeit, greift das genannte Motiv auf und setzt die Uhrzeit an die "
     "genannte Stelle. Jahreszeit und Wetter sind Hintergrund, sie dürfen anklingen, müssen aber "
-    "nicht genannt werden. "
+    "nicht genannt werden. Ein genannter Anlass, also ein Feiertag oder eine Festzeit, soll im "
+    "Gedicht erkennbar sein, zum Beispiel durch ein passendes Bild, ohne dass der Name des Festes "
+    "vorkommen muss. "
     "Antworte nur mit den zwei Zeilen, ohne Markdown, ohne Anführungszeichen, ohne Erklärungen."
 )
 # gemma3 put the time into the first line in 93 % of the poems, mostly as "Der Nebel steigt,
@@ -58,6 +60,55 @@ EXAMPLES = [
 # With the weather in every request, a rainy day turned almost every poem into fog, drops and
 # falling leaves. Only this share of the requests gets season and weather.
 BACKGROUND_SHARE = 0.3
+# Holidays and festive seasons get their own, higher share: on such a day the poems should be
+# recognizable, but not every one of them, or the day ends up as monotonous as the rainy one.
+OCCASION_SHARE = 0.5
+# Holidays in Saxony as words, plus a few well known days. Easter dates are days from Easter Sunday.
+FIXED_OCCASIONS = {
+    (1, 1): "Neujahr (Feiertag)", (2, 14): "Valentinstag", (5, 1): "Tag der Arbeit (Feiertag)",
+    (10, 3): "Tag der Deutschen Einheit (Feiertag)", (10, 31): "Reformationstag (Feiertag)",
+    (11, 11): "Sankt Martin", (12, 6): "Nikolaustag", (12, 24): "Heiligabend",
+    (12, 25): "erster Weihnachtsfeiertag", (12, 26): "zweiter Weihnachtsfeiertag", (12, 31): "Silvester",
+}
+EASTER_OCCASIONS = {
+    -7: "Palmsonntag", -3: "Gründonnerstag", -2: "Karfreitag (Feiertag)", -1: "Karsamstag",
+    0: "Ostersonntag", 1: "Ostermontag (Feiertag)", 39: "Christi Himmelfahrt (Feiertag)",
+    49: "Pfingstsonntag", 50: "Pfingstmontag (Feiertag)",
+}
+# Concrete images per occasion, one of them replaces the random motif when the occasion is used.
+# "Vorweihnachtszeit" alone made gemma3 write winter poems, not Advent poems. The first entry whose key
+# is part of the occasion wins, so more specific keys come first.
+OCCASION_IMAGES = [
+    ("Vorweihnachtszeit", ["Adventskranz", "Plätzchen", "Lebkuchen", "Christstollen", "Striezelmarkt", "Glühwein",
+                           "Kerzenschein", "Schneeflocken", "Räuchermännchen", "Schwibbogen", "Weihnachtspyramide",
+                           "Nussknacker", "Adventskalender", "gebrannte Mandeln"]),
+    ("Nikolaus", ["geputzter Stiefel", "Mandarinen", "Nüsse", "Schokolade", "Nikolausmütze"]),
+    ("Heiligabend", ["Christbaum", "Krippe", "Bescherung", "Kerzen am Baum", "Weihnachtslied", "Glocken",
+                     "Gänsebraten", "Geschenkpapier"]),
+    ("Weihnachtsfeiertag", ["Weihnachtsbaum", "Winterspaziergang", "Festtagsbraten", "Familie am Tisch", "Stollen",
+                            "neue Geschenke"]),
+    ("zwischen den Jahren", ["Ruhe", "Jahresrückblick", "Lichterkette", "Reste vom Fest", "Bleigießen", "Spaziergang"]),
+    ("Silvester", ["Feuerwerk", "Sekt", "Bleigießen", "Mitternacht", "Raketen", "Glückskleeblatt", "Konfetti"]),
+    ("Neujahr", ["Neubeginn", "Glücksschwein", "gute Vorsätze", "Sonnenaufgang", "Konfetti", "Neujahrsspaziergang"]),
+    ("Valentinstag", ["Rosen", "Herz", "Schokolade", "Liebesbrief", "Kerzenlicht"]),
+    ("Palmsonntag", ["Weidenkätzchen", "Palmzweige", "Frühlingsluft", "Kirchenglocken"]),
+    ("Gründonnerstag", ["Frühlingskräuter", "Kirchenglocken", "Abendstille", "Spinat", "Tisch für die Familie"]),
+    ("Karfreitag", ["Stille", "schweigende Glocken", "Spaziergang", "Kerzen", "ruhiger Tag"]),
+    ("Karsamstag", ["Osterfeuer", "Osterputz", "Vorfreude", "Frühlingsblumen", "Eierfärben"]),
+    ("Karwoche", ["Frühlingsluft", "Weidenkätzchen", "Knospen", "Stille", "Kirchenglocken"]),
+    ("vor Ostern", ["Krokusse", "Osterglocken", "Frühjahrsputz", "Knospen", "Eierfärben", "erste Sonne"]),
+    ("Oster", ["Ostereier", "Osterhase", "Osterlamm", "Osternest", "Küken", "Osterglocken", "Osterspaziergang",
+               "Frühlingsblumen"]),
+    ("Himmelfahrt", ["Bollerwagen", "Wanderung", "Ausflug", "Maiwiese", "Fahrradtour", "Biergarten"]),
+    ("Pfingst", ["Pfingstrosen", "Birkenzweige", "Ausflug", "Wanderung", "Biergarten", "Frühsommer"]),
+    ("Tag der Arbeit", ["Maibaum", "Maispaziergang", "Frühlingsblüte", "Familienausflug", "Fahrradtour"]),
+    ("Muttertag", ["Blumenstrauß", "Frühstück am Bett", "gemalte Karte", "Rosen", "Kuchen"]),
+    ("Deutschen Einheit", ["Herbstspaziergang", "Familienausflug", "Herbstlaub", "Wiedersehen", "freier Tag"]),
+    ("Reformationstag", ["Kirchenglocken", "Kürbis", "Herbstnebel", "Laterne", "Süßes oder Saures"]),
+    ("Sankt Martin", ["Laterne", "Laternenumzug", "Martinsgans", "Weckmann", "Martinslied", "geteilter Mantel"]),
+    ("Buß- und Bettag", ["Stille", "Herbstnebel", "Kirchenglocken", "Spaziergang", "Einkehr"]),
+    ("Totensonntag", ["Kerzen", "Erinnerung", "Stille", "Herbstlaub", "Chrysanthemen"]),
+]
 DAYTIMES = [
     (5, "Nacht"), (8, "früher Morgen"), (11, "Vormittag"), (14, "Mittag"),
     (17, "Nachmittag"), (20, "Abend"), (22, "später Abend"), (24, "Nacht"),
@@ -127,6 +178,60 @@ def background(clock_time, hourly_weather):
     if hour < len(hourly_weather):
         parts.append(f"Wetter: {hourly_weather[hour]}")
     return ", ".join(parts)
+
+
+def easter(year):
+    """Easter Sunday, anonymous Gregorian algorithm."""
+    a = year % 19
+    b, c = divmod(year, 100)
+    d, e = divmod(b, 4)
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month, day = divmod(h + l - 7 * m + 114, 31)
+    return date(year, month, day + 1)
+
+
+def first_advent(year):
+    christmas = date(year, 12, 25)
+    # The fourth Advent is the last Sunday before Christmas, a full week earlier when Christmas is a Sunday.
+    fourth = christmas - timedelta(days=(christmas.weekday() + 1) % 7 or 7)
+    return fourth - timedelta(days=21)
+
+
+def occasion(day):
+    """The holiday or festive season of a day in Saxony as words, or None on an ordinary day."""
+    if (day.month, day.day) in FIXED_OCCASIONS:
+        return FIXED_OCCASIONS[(day.month, day.day)]
+    offset = (day - easter(day.year)).days
+    if offset in EASTER_OCCASIONS:
+        return EASTER_OCCASIONS[offset]
+    advent = first_advent(day.year)
+    # Repentance Day is the Wednesday before 23 November, Totensonntag the Sunday before the first Advent.
+    nov23 = date(day.year, 11, 23)
+    if day == nov23 - timedelta(days=(nov23.weekday() - 2) % 7 or 7):
+        return "Buß- und Bettag (Feiertag)"
+    if day == advent - timedelta(days=7):
+        return "Totensonntag"
+    may1 = date(day.year, 5, 1)
+    if day == may1 + timedelta(days=(6 - may1.weekday()) % 7 + 7):
+        return "Muttertag"
+    if advent <= day < date(day.year, 12, 24):
+        return f"Vorweihnachtszeit, {(day - advent).days // 7 + 1}. Advent"
+    if date(day.year, 12, 27) <= day <= date(day.year, 12, 30):
+        return "zwischen den Jahren"
+    if -21 <= offset < -7:
+        return "wenige Wochen vor Ostern"
+    if -7 < offset < -3:
+        return "Karwoche"
+    return None
+
+
+def occasion_images(name):
+    return next((images for key, images in OCCASION_IMAGES if key in name), [])
 
 
 def chat(host, model, messages):
@@ -227,11 +332,15 @@ def unknown_word(lines, dictionary):
     return None
 
 
-def candidate(args, clock_time, context, dictionary):
+def candidate(args, clock_time, context, dictionary, today_occasion=None):
     motif = random.choice(MOTIFS)
     parts = [clock_time, daytime(clock_time), random.choice(TIME_POSITIONS)]
     if random.random() < BACKGROUND_SHARE:
         parts.append(context)
+    # Drawn on every day, so that the random sequence does not shift between ordinary days and holidays.
+    if random.random() < OCCASION_SHARE and today_occasion:
+        parts.append(f"Anlass: {today_occasion}")
+        motif = random.choice(occasion_images(today_occasion) or [motif])
     prompt = ", ".join(parts + [f"Motiv: {motif}"])
     examples = "\n\n".join(random.sample(EXAMPLES, 2))
     lines = clean(chat(args.host, args.model, [
@@ -263,6 +372,8 @@ def generate(args):
     hourly_weather = forecast()
     dictionary = load_dictionary(args.dictionary)
     print("Wetter:", ", ".join(f"{h:02d} {w}" for h, w in enumerate(hourly_weather)) or "keins")
+    today_occasion = occasion(date.today())
+    print("Anlass:", today_occasion or "keiner")
     usage = Counter()
     report = []
     for clock_time in all_times(args.step, args.first_hour, args.last_hour):
@@ -270,7 +381,8 @@ def generate(args):
         candidates = []
         for _ in range(args.candidates):
             try:
-                candidates.append(candidate(args, clock_time, background(clock_time, hourly_weather), dictionary))
+                candidates.append(candidate(
+                    args, clock_time, background(clock_time, hourly_weather), dictionary, today_occasion))
             except OSError as error:
                 print(f"[error] {clock_time}: {error}", file=sys.stderr)
 
